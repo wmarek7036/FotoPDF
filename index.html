@@ -26,7 +26,7 @@ h1{font-size:1.5rem;margin:0 0 4px}
 </style>
 <main>
   <h1>Foto → PDF</h1>
-  <p class="sub">Zamień zdjęcia i screenshoty (JPEG, PNG) na PDF. Wszystko dzieje się w Twojej przeglądarce, pliki nigdzie nie są wysyłane.</p>
+  <p class="sub">Zamień zdjęcia i screenshoty (JPEG, PNG) na PDF. Wszystko dzieje się w Twojej przeglądarce, pliki nigdzie nie są wysyłane. <span style="opacity:.6">(wersja 6)</span></p>
 
   <label id="drop" for="file">
     <input id="file" type="file" accept="image/*" multiple>
@@ -63,6 +63,9 @@ h1{font-size:1.5rem;margin:0 0 4px}
 #clear.on{display:block}
 #status{margin-top:14px;text-align:center;font-size:.92rem;min-height:1.4em}
 #status.err{color:var(--danger)}
+#result{display:grid;gap:8px;margin-top:12px}
+#result button{padding:14px;font:inherit;font-weight:600;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer}
+#result button.primary{background:var(--accent);color:var(--accent-t);border:0}
 </style>
 <main style="padding-top:0">
   <div id="opts">
@@ -83,6 +86,7 @@ h1{font-size:1.5rem;margin:0 0 4px}
   <button id="go" type="button">Utwórz PDF</button>
   <button id="clear" type="button">Wyczyść listę</button>
   <div id="status" role="status" aria-live="polite"></div>
+  <div id="result"></div>
 </main>
 
 <script>
@@ -97,7 +101,8 @@ h1{font-size:1.5rem;margin:0 0 4px}
   // Opcjonalny zapis przez platformę (w osadzonej ramce); poza nią zwykłe pobieranie.
   try { window.claude?.use("downloads").then(d => { downloads = d; }).catch(() => {}); } catch (e) {}
 
-  const setStatus = (msg, err) => { statusEl.textContent = msg || ""; statusEl.classList.toggle("err", !!err); };
+  const result = $("result");
+  const setStatus =(msg, err) => { statusEl.textContent = msg || ""; statusEl.classList.toggle("err", !!err); };
   const fmtSize = b => b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB";
 
   function addFiles(files) {
@@ -141,7 +146,7 @@ h1{font-size:1.5rem;margin:0 0 4px}
 
   function move(i, d) { const j = i + d; if (j < 0 || j >= items.length) return; [items[i], items[j]] = [items[j], items[i]]; render(); }
   function remove(i) { URL.revokeObjectURL(items[i].url); items.splice(i, 1); render(); }
-  clearBtn.onclick = () => { items.forEach(it => URL.revokeObjectURL(it.url)); items = []; setStatus(""); render(); };
+  clearBtn.onclick = () => { items.forEach(it => URL.revokeObjectURL(it.url)); items = []; setStatus(""); result.textContent = ""; render(); };
 
   fileInput.onchange = () => { addFiles([...fileInput.files]); fileInput.value = ""; };
   ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
@@ -234,9 +239,45 @@ h1{font-size:1.5rem;margin:0 0 4px}
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   }
 
+  // Po utworzeniu PDF od razu otwiera menu udostępniania; bez Web Share zapisuje plik.
+  function showShareButton(file, blob, filename, msg) {
+    result.textContent = "";
+    const mk = (txt, cls, fn) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = txt; if (cls) b.className = cls; b.onclick = fn; return b;
+    };
+    const addSave = () => {
+      if (result.querySelector(".save")) return;
+      result.append(mk("Zapisz plik", "save", async () => {
+        try { await saveBlob(blob, filename); setStatus("Zapisano: " + filename); }
+        catch (e) { setStatus("Nie udało się zapisać: " + (e && e.message || e), true); }
+      }));
+    };
+    const tryShare = async data => { await navigator.share(data); };
+    result.append(mk("Udostępnij (Share)", "primary", async () => {
+      if (!navigator.share) { setStatus("Ta przeglądarka nie obsługuje udostępniania. Użyj „Zapisz plik”.", true); addSave(); return; }
+      setStatus("Otwieram menu udostępniania…");
+      try { await tryShare({ files: [file] }); setStatus("Gotowe."); return; }
+      catch (e) { if (e && e.name === "AbortError") { setStatus("Anulowano. PDF jest gotowy."); return; } }
+      try { await tryShare({ files: [file], title: filename }); setStatus("Gotowe."); }
+      catch (e2) {
+        if (e2 && e2.name === "AbortError") { setStatus("Anulowano. PDF jest gotowy."); return; }
+        setStatus("Błąd udostępniania: " + (e2 && e2.name) + " – " + (e2 && e2.message), true);
+        addSave();
+      }
+    }));
+    setStatus(msg);
+  }
+
+  async function deliver(blob, filename) {
+    const file = new File([blob], filename, { type: "application/pdf" });
+    showShareButton(file, blob, filename, `PDF jest gotowy: ${filename} (${fmtSize(blob.size)}). Dotknij „Udostępnij”.`);
+  }
+
   go.onclick = async () => {
     if (!items.length) return;
     go.disabled = true;
+    result.textContent = "";
     try {
       const mode = $("mode").value, q = parseFloat($("quality").value);
       const pages = [];
@@ -249,8 +290,7 @@ h1{font-size:1.5rem;margin:0 0 4px}
       const blob = buildPDF(pages);
       const base = items[0].file.name.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N} ._-]/gu, "") || "Obraz";
       const filename = base + ".pdf";
-      await saveBlob(blob, filename);
-      setStatus(`Gotowe: ${filename} (${fmtSize(blob.size)}).`);
+      await deliver(blob, filename);
     } catch (e) {
       setStatus(e && e.code === "declined" ? "Zapis anulowany." : (e.message || "Wystąpił błąd."), true);
     } finally { go.disabled = false; }
