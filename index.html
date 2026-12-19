@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Foto → PDF</title>
+<meta name="claude:search" content="Prosty konwerter obrazów na PDF działający w przeglądarce. Wybierasz zdjęcia lub zrzuty ekranu JPEG i PNG z galerii albo przeciągasz je na stronę, ustawiasz kolejność i rozmiar strony, a strona tworzy plik PDF. Pliki nie są nigdzie wysyłane. Jasny i ciemny motyw, układ na telefon.">
+<style>
+:root{--bg:#f6f6f4;--card:#fff;--text:#1c1c1a;--muted:#6b6b66;--accent:#2f5bea;--accent-t:#fff;--line:#e2e2dd;--danger:#c0392b}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#212120;--text:#efefea;--muted:#9a9a94;--accent:#7b9cff;--accent-t:#10141f;--line:#34342f;--danger:#ff7b6b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+main{max-width:640px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:1.5rem;margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 20px;font-size:.95rem}
+#drop{display:block;border:2px dashed var(--line);border-radius:14px;background:var(--card);padding:28px 16px;text-align:center;cursor:pointer;transition:border-color .15s}
+#drop.over,#drop:focus-within{border-color:var(--accent)}
+#drop strong{display:block;font-size:1.05rem}
+#drop span{color:var(--muted);font-size:.9rem}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+</style>
+<main>
+  <h1>Foto → PDF</h1>
+  <p class="sub">Zamień zdjęcia i screenshoty (JPEG, PNG) na PDF. Wszystko dzieje się w Twojej przeglądarce, pliki nigdzie nie są wysyłane.</p>
+
+  <label id="drop" for="file">
+    <input id="file" type="file" accept="image/*" multiple>
+    <strong>Wybierz obrazy z galerii</strong>
+    <span>lub przeciągnij je tutaj</span>
+  </label>
+</main>
+
+<style>
+#list{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:8px}
+#list li{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px}
+#list img{width:56px;height:56px;object-fit:cover;border-radius:8px;background:var(--line);flex:none}
+#list .meta{flex:1;min-width:0}
+#list .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.95rem}
+#list .size{color:var(--muted);font-size:.8rem}
+#list button{border:0;background:transparent;color:var(--text);font-size:1.15rem;width:36px;height:36px;border-radius:8px;cursor:pointer}
+#list button:hover:not(:disabled){background:var(--line)}
+#list button:disabled{opacity:.3;cursor:default}
+#list button.rm{color:var(--danger)}
+</style>
+<main style="padding-top:0">
+  <ul id="list" aria-label="Wybrane obrazy"></ul>
+</main>
+
+<style>
+#opts{display:none;margin-top:16px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;gap:12px;grid-template-columns:1fr 1fr}
+#opts.on{display:grid}
+#opts label{display:grid;gap:4px;font-size:.85rem;color:var(--muted)}
+#opts select{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px}
+#go{display:none;width:100%;margin-top:16px;padding:14px;font:inherit;font-weight:600;border:0;border-radius:12px;background:var(--accent);color:var(--accent-t);cursor:pointer}
+#go.on{display:block}
+#go:disabled{opacity:.6;cursor:default}
+#clear{display:none;margin:10px auto 0;background:none;border:0;color:var(--muted);font:inherit;font-size:.9rem;text-decoration:underline;cursor:pointer}
+#clear.on{display:block}
+#status{margin-top:14px;text-align:center;font-size:.92rem;min-height:1.4em}
+#status.err{color:var(--danger)}
+</style>
+<main style="padding-top:0">
+  <div id="opts">
+    <label>Rozmiar strony
+      <select id="mode">
+        <option value="fit">Dopasuj do obrazu</option>
+        <option value="a4">A4 (z marginesem)</option>
+      </select>
+    </label>
+    <label>Jakość
+      <select id="quality">
+        <option value="0.95">Wysoka</option>
+        <option value="0.85" selected>Średnia</option>
+        <option value="0.65">Mała (lżejszy plik)</option>
+      </select>
+    </label>
+  </div>
+  <button id="go" type="button">Utwórz PDF</button>
+  <button id="clear" type="button">Wyczyść listę</button>
+  <div id="status" role="status" aria-live="polite"></div>
+</main>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const fileInput = $("file"), drop = $("drop"), list = $("list"),
+        opts = $("opts"), go = $("go"), clearBtn = $("clear"), statusEl = $("status");
+  let items = [];     // {id, file, url}
+  let nextId = 1;
+  let downloads = null;
+
+  // Opcjonalny zapis przez platformę (w osadzonej ramce); poza nią zwykłe pobieranie.
+  try { window.claude?.use("downloads").then(d => { downloads = d; }).catch(() => {}); } catch (e) {}
+
+  const setStatus = (msg, err) => { statusEl.textContent = msg || ""; statusEl.classList.toggle("err", !!err); };
+  const fmtSize = b => b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB";
+
+  function addFiles(files) {
+    let skipped = 0;
+    for (const f of files) {
+      if (!f.type.startsWith("image/")) { skipped++; continue; }
+      items.push({ id: nextId++, file: f, url: URL.createObjectURL(f) });
+    }
+    setStatus(skipped ? `Pominięto ${skipped} plik(ów), które nie są obrazami.` : "", !!skipped);
+    render();
+  }
+
+  function render() {
+    list.textContent = "";
+    items.forEach((it, i) => {
+      const li = document.createElement("li");
+      const img = document.createElement("img");
+      img.src = it.url; img.alt = "";
+      const meta = document.createElement("div"); meta.className = "meta";
+      const name = document.createElement("div"); name.className = "name"; name.textContent = it.file.name;
+      const size = document.createElement("div"); size.className = "size";
+      size.textContent = `Strona ${i + 1} · ${fmtSize(it.file.size)}`;
+      meta.append(name, size);
+      const mk = (txt, label, cls, fn, dis) => {
+        const b = document.createElement("button");
+        b.type = "button"; b.textContent = txt; b.setAttribute("aria-label", label);
+        if (cls) b.className = cls; b.disabled = !!dis; b.onclick = fn; return b;
+      };
+      li.append(img, meta,
+        mk("↑", "Przesuń w górę", "", () => move(i, -1), i === 0),
+        mk("↓", "Przesuń w dół", "", () => move(i, 1), i === items.length - 1),
+        mk("✕", "Usuń", "rm", () => remove(i)));
+      list.append(li);
+    });
+    const has = items.length > 0;
+    opts.classList.toggle("on", has);
+    go.classList.toggle("on", has);
+    clearBtn.classList.toggle("on", has);
+    go.textContent = items.length > 1 ? `Utwórz PDF (${items.length} stron)` : "Utwórz PDF";
+  }
+
+  function move(i, d) { const j = i + d; if (j < 0 || j >= items.length) return; [items[i], items[j]] = [items[j], items[i]]; render(); }
+  function remove(i) { URL.revokeObjectURL(items[i].url); items.splice(i, 1); render(); }
+  clearBtn.onclick = () => { items.forEach(it => URL.revokeObjectURL(it.url)); items = []; setStatus(""); render(); };
+
+  fileInput.onchange = () => { addFiles([...fileInput.files]); fileInput.value = ""; };
+  ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", e => addFiles([...e.dataTransfer.files]));
+
+  // --- obraz -> JPEG (białe tło dla przezroczystych PNG, poprawna orientacja EXIF) ---
+  async function toJpeg(file, quality) {
+    let bmp;
+    try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+    catch (e) {
+      bmp = await new Promise((res, rej) => {
+        const im = new Image(); const u = URL.createObjectURL(file);
+        im.onload = () => { res(im); URL.revokeObjectURL(u); };
+        im.onerror = () => { URL.revokeObjectURL(u); rej(new Error("Nie można odczytać pliku: " + file.name)); };
+        im.src = u;
+      });
+    }
+    let w = bmp.width, h = bmp.height;
+    const MAX_PIXELS = 16e6;            // limit canvas w przeglądarkach mobilnych
+    if (w * h > MAX_PIXELS) { const s = Math.sqrt(MAX_PIXELS / (w * h)); w = Math.floor(w * s); h = Math.floor(h * s); }
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(bmp, 0, 0, w, h);
+    if (bmp.close) bmp.close();
+    const blob = await new Promise(r => c.toBlob(r, "image/jpeg", quality));
+    if (!blob) throw new Error("Nie udało się przetworzyć: " + file.name);
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), w, h };
+  }
+
+  // --- minimalny generator PDF (obrazy JPEG / DCTDecode) ---
+  function buildPDF(pages) {
+    const enc = new TextEncoder(), chunks = [], offsets = [];
+    let len = 0;
+    const push = u => { chunks.push(u); len += u.length; };
+    const str = s => push(enc.encode(s));
+    const f = n => n.toFixed(2);
+    push(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
+    const obj = (id, fn) => { offsets[id] = len; str(id + " 0 obj\n"); fn(); str("\nendobj\n"); };
+    const total = 2 + pages.length * 3;
+
+    obj(1, () => str("<< /Type /Catalog /Pages 2 0 R >>"));
+    obj(2, () => str("<< /Type /Pages /Count " + pages.length + " /Kids [" +
+      pages.map((_, i) => (3 + i * 3) + " 0 R").join(" ") + "] >>"));
+
+    pages.forEach((p, i) => {
+      const pid = 3 + i * 3, cid = pid + 1, iid = pid + 2;
+      obj(pid, () => str(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${f(p.pw)} ${f(p.ph)}] ` +
+        `/Resources << /XObject << /Im0 ${iid} 0 R >> >> /Contents ${cid} 0 R >>`));
+      const content = `q ${f(p.dw)} 0 0 ${f(p.dh)} ${f(p.dx)} ${f(p.dy)} cm /Im0 Do Q`;
+      obj(cid, () => str(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`));
+      obj(iid, () => {
+        str(`<< /Type /XObject /Subtype /Image /Width ${p.iw} /Height ${p.ih} /ColorSpace /DeviceRGB ` +
+            `/BitsPerComponent 8 /Filter /DCTDecode /Length ${p.bytes.length} >>\nstream\n`);
+        push(p.bytes);
+        str("\nendstream");
+      });
+    });
+
+    const xref = len;
+    let x = `xref\n0 ${total + 1}\n0000000000 65535 f \n`;
+    for (let id = 1; id <= total; id++) x += String(offsets[id]).padStart(10, "0") + " 00000 n \n";
+    x += `trailer\n<< /Size ${total + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    str(x);
+    return new Blob(chunks, { type: "application/pdf" });
+  }
+
+  function layout(img, mode) {
+    const A4W = 595, A4H = 842, M = 20;
+    if (mode === "fit") {
+      const pw = A4W, ph = A4W * img.h / img.w;
+      return { pw, ph, dw: pw, dh: ph, dx: 0, dy: 0 };
+    }
+    const landscape = img.w > img.h;
+    const pw = landscape ? A4H : A4W, ph = landscape ? A4W : A4H;
+    const s = Math.min((pw - 2 * M) / img.w, (ph - 2 * M) / img.h);
+    const dw = img.w * s, dh = img.h * s;
+    return { pw, ph, dw, dh, dx: (pw - dw) / 2, dy: (ph - dh) / 2 };
+  }
+
+  async function saveBlob(blob, filename) {
+    if (downloads) {
+      try { await downloads.save({ filename, data: blob }); return; }
+      catch (e) { if (e && e.code === "declined") throw e; /* inne błędy: zwykłe pobieranie */ }
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = filename;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+
+  go.onclick = async () => {
+    if (!items.length) return;
+    go.disabled = true;
+    try {
+      const mode = $("mode").value, q = parseFloat($("quality").value);
+      const pages = [];
+      for (let i = 0; i < items.length; i++) {
+        setStatus(`Przetwarzanie ${i + 1} z ${items.length}…`);
+        const j = await toJpeg(items[i].file, q);
+        pages.push({ bytes: j.bytes, iw: j.w, ih: j.h, ...layout(j, mode) });
+      }
+      setStatus("Tworzenie PDF…");
+      const blob = buildPDF(pages);
+      const base = items[0].file.name.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N} ._-]/gu, "") || "Obraz";
+      const filename = base + ".pdf";
+      await saveBlob(blob, filename);
+      setStatus(`Gotowe: ${filename} (${fmtSize(blob.size)}).`);
+    } catch (e) {
+      setStatus(e && e.code === "declined" ? "Zapis anulowany." : (e.message || "Wystąpił błąd."), true);
+    } finally { go.disabled = false; }
+  };
+
+  render();
+})();
+</script>
+</body>
+</html>
